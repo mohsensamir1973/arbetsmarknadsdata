@@ -1,0 +1,80 @@
+# Daglig körning av arbetsmarknadsdata på GitHubs servrar.
+# Samma steg och regler som daglig_korning.bat:
+#   steg 1-4 stoppar kedjan om de misslyckas, steg 5-6 gör det inte.
+#
+# TESTLÄGE: MALGREN = actions-test. Körningen utgår från main, men resultatet
+# tvingas upp till grenen actions-test, så att main och sajten inte påverkas.
+# När resultatet stämmer med datorns körning: ändra MALGREN till main och
+# stäng av uppgiften i Schemaläggaren.
+
+name: Daglig körning
+
+on:
+  schedule:
+    - cron: "20 3 * * *"   # 03:20 UTC = 04:20 vintertid, 05:20 sommartid
+  workflow_dispatch:        # knappen "Run workflow" i GitHub
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daglig-korning
+  cancel-in-progress: false
+
+env:
+  MALGREN: actions-test
+  PYTHONIOENCODING: utf-8
+  TZ: Europe/Stockholm
+
+jobs:
+  korning:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Installera paket
+        run: pip install pandas numpy
+
+      - name: "Steg 1/6: arbetsmarknadsindex.py"
+        run: python arbetsmarknadsindex.py
+
+      - name: "Steg 2/6: bemanningsindex.py"
+        run: python bemanningsindex.py
+
+      - name: "Steg 3/6: dedup.py"
+        run: python dedup.py
+
+      - name: "Steg 4/6: signalmotor.py"
+        run: python signalmotor.py
+
+      - name: "Steg 5/6: platsbanken_index.py"
+        continue-on-error: true
+        run: python platsbanken_index.py
+
+      - name: "Steg 6/6: platsbanken_annonsorer.py"
+        continue-on-error: true
+        run: python -u platsbanken_annonsorer.py
+
+      - name: Pusha CSV-filerna
+        run: |
+          git config user.name "arbetsmarknadsdata-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add *.csv
+          if git diff --cached --quiet; then
+            echo "Inga ändringar att pusha."
+            exit 0
+          fi
+          git commit -m "Auto-update $(date +%Y-%m-%d) (GitHub Actions)"
+          if [ "$MALGREN" = "main" ]; then
+            git pull --rebase origin main
+            git push origin HEAD:main
+          else
+            git push --force origin HEAD:"$MALGREN"
+          fi
