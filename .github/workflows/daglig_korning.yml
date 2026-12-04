@@ -13,6 +13,11 @@ on:
   schedule:
     - cron: "20 3 * * *"   # 03:20 UTC = 04:20 vintertid, 05:20 sommartid
   workflow_dispatch:        # knappen "Run workflow" i GitHub
+    inputs:
+      bara_kontroll:
+        description: "Kör bara kontrollmätningen (bemanning_kontroll.py)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -43,24 +48,34 @@ jobs:
         run: pip install pandas numpy
 
       - name: "Steg 1/6: arbetsmarknadsindex.py"
+        if: ${{ !inputs.bara_kontroll }}
         run: python arbetsmarknadsindex.py
 
       - name: "Steg 2/6: bemanningsindex.py"
+        if: ${{ !inputs.bara_kontroll }}
         run: python bemanningsindex.py
 
       - name: "Steg 3/6: dedup.py"
+        if: ${{ !inputs.bara_kontroll }}
         run: python dedup.py
 
       - name: "Steg 4/6: signalmotor.py"
+        if: ${{ !inputs.bara_kontroll }}
         run: python signalmotor.py
 
       - name: "Steg 5/6: platsbanken_index.py"
+        if: ${{ !inputs.bara_kontroll }}
         continue-on-error: true
         run: python platsbanken_index.py
 
       - name: "Steg 6/6: platsbanken_annonsorer.py"
+        if: ${{ !inputs.bara_kontroll }}
         continue-on-error: true
         run: python -u platsbanken_annonsorer.py
+
+      - name: "Kontroll: bemanning_kontroll.py (namnsökning mot org-nummer)"
+        continue-on-error: true
+        run: python -u bemanning_kontroll.py
 
       - name: Pusha CSV-filerna
         run: |
