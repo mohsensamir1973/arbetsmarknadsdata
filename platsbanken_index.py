@@ -6,7 +6,8 @@ uppdelning per yrkesområde (AF:s occupation-field) och per län. Ger
 sammanhanget för de 9 signalrollerna och de 30 bolagen: hur stor del av
 Platsbanken det är, och om marknaden som helhet rör sig åt samma håll.
 
-Hämtar bara räknetal (limit=0 + stats), inga annonser. 3 API-anrop per körning.
+Hämtar bara räknetal (limit=0), inga annonser. En fråga per kategori och
+period: (1 + 21 + 21) x 3 = 129 API-anrop per körning.
 
 Skriver till: platsbanken_trend.csv
   Datum;Niva;Namn;Concept_id;Aktiva;Nya 7 dagar;Nya 30 dagar
@@ -21,6 +22,7 @@ import csv
 import json
 import os
 import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -52,57 +54,50 @@ def _anrop(params: list) -> dict:
         raise RuntimeError(f"HTTP {e.code} för {url}\n    Svar från AF: {svar}") from None
 
 
-# Fungerande sätt att be om uppdelning sparas här under körningen, så att
-# samma variant används för alla tre perioderna.
-_STATS_VARIANT: dict = {}
+# Kategorierna hämtas en och en med filter (occupation-field / region) och
+# limit=0, så att varje siffra är API:ets exakta totalantal för just den
+# kategorin. Tidigare användes API:ets "stats"-uppdelning, men den gav
+# inkonsekventa svar: värden som hamnade på fel kategori och kategorier som
+# saknades (och då sparades som 0). Rättat 7 dec 2026.
+YRKESOMRADEN = {
+    "6Hq3_tKo_V57": "Yrken med teknisk inriktning", "9puE_nYg_crq": "Kultur, media, design",
+    "ASGV_zcE_bWf": "Transport, distribution, lager", "E7hm_BLq_fqZ": "Säkerhet och bevakning",
+    "GazW_2TU_kJw": "Yrken med social inriktning", "MVqp_eS8_kDZ": "Pedagogik",
+    "NYW6_mP6_vwf": "Hälso- och sjukvård", "PaxQ_o1G_wWH": "Hantverk",
+    "RPTn_bxG_ExZ": "Försäljning, inköp, marknadsföring", "ScKy_FHB_7wT": "Hotell, restaurang, storhushåll",
+    "Uuf1_GMh_Uvw": "Kropps- och skönhetsvård", "VuuL_7CH_adj": "Naturbruk",
+    "X82t_awd_Qyc": "Administration, ekonomi, juridik", "apaJ_2ja_LuF": "Data/IT",
+    "bH5L_uXD_ZAX": "Militära yrken", "bh3H_Y3h_5eD": "Chefer och verksamhetsledare",
+    "j7Cq_ZJe_GkT": "Bygg och anläggning", "kJeN_wmw_9wX": "Naturvetenskap",
+    "wTEr_CBC_bqh": "Industriell tillverkning", "whao_Q6A_ScE": "Sanering och renhållning",
+    "yhCP_AqT_tns": "Installation, drift, underhåll",
+}
+LAN = {
+    "65Ms_7r1_RTG": "Jämtlands län", "9QUH_2bb_6Np": "Kalmar län", "9hXe_F4g_eTG": "Norrbottens län",
+    "CaRE_1nn_cSU": "Skåne län", "CifL_Rzy_Mku": "Stockholms län", "DQZd_uYs_oKb": "Blekinge län",
+    "EVVp_h6U_GSZ": "Värmlands län", "G6DV_fKE_Viz": "Västmanlands län", "K8iD_VQv_2BA": "Gotlands län",
+    "MtbE_xWT_eMi": "Jönköpings län", "NvUF_SP1_1zo": "Västernorrlands län", "g5Tt_CAV_zBd": "Västerbottens län",
+    "oDpK_oZ2_WYt": "Dalarnas län", "oLT3_Q9p_3nn": "Östergötlands län", "s93u_BEb_sx2": "Södermanlands län",
+    "tF3y_MF9_h5G": "Kronobergs län", "wjee_qH2_yb6": "Hallands län", "xTCk_nT5_Zjm": "Örebro län",
+    "zBon_eET_fFU": "Uppsala län", "zdoY_6u5_Krt": "Västra Götalands län", "zupA_8Nt_xcD": "Gävleborgs län",
+}
+FORSOK = 4
 
 
-def _hamta(extra: list) -> dict:
-    # 1. Totalen, enklast möjliga anrop.
-    data = _anrop([("limit", 0)] + extra)
-    data["stats"] = []
-    # 2. Uppdelning per typ, flera varianter tills någon fungerar.
-    for typ in ("occupation-field", "region"):
-        varianter = [_STATS_VARIANT[typ]] if typ in _STATS_VARIANT else [
-            [("stats", typ), ("stats.limit", 30)],
-            [("stats", typ)],
-            [("limit", 1), ("stats", typ), ("stats.limit", 30)],
-        ]
-        for v in varianter:
-            if v is None:
-                break
-            params = ([] if any(k == "limit" for k, _ in v) else [("limit", 0)]) + v + extra
-            try:
-                svar = _anrop(params)
-                data["stats"].extend(svar.get("stats", []) or [])
-                _STATS_VARIANT[typ] = v
-                break
-            except RuntimeError as e:
-                print(f"  (provade variant för {typ}: {e})")
-        else:
-            _STATS_VARIANT[typ] = None
-            print(f"  OBS: ingen variant för {typ} fungerade.")
-    return data
-
-
-def _tolka(data: dict) -> dict:
-    """Returnerar {"total": int, "Yrkesomrade": {(namn, id): n}, "Lan": {...}}."""
-    total = data.get("total", {}).get("value")
-    if not isinstance(total, int):
-        raise ValueError(f"Hittade inget totalantal i svaret (nycklar: {list(data.keys())})")
-    ut = {"total": total, "Yrkesomrade": {}, "Lan": {}}
-    for block in data.get("stats", []) or []:
-        typ = block.get("type")
-        niva = {"occupation-field": "Yrkesomrade", "region": "Lan"}.get(typ)
-        if not niva:
-            continue
-        for v in block.get("values", []) or []:
-            namn = v.get("term") or v.get("label") or ""
-            cid = v.get("concept_id") or v.get("code") or ""
-            n = v.get("count")
-            if namn and isinstance(n, int):
-                ut[niva][(namn, str(cid))] = n
-    return ut
+def _antal(extra: list):
+    """Totalantal för ett filter. Försöker igen vid fel; None om alla försök misslyckas."""
+    for i in range(FORSOK):
+        try:
+            data = _anrop([("limit", 0)] + extra)
+            n = data.get("total", {}).get("value")
+            if isinstance(n, int):
+                return n
+            raise RuntimeError(f"inget totalantal i svaret (nycklar: {list(data.keys())})")
+        except Exception as e:
+            if i == FORSOK - 1:
+                print(f"  OBS: gav upp efter {FORSOK} försök ({extra}): {e}")
+                return None
+            time.sleep(2 ** (i + 1))
 
 
 def _redan_kord(datum: str) -> bool:
@@ -124,14 +119,21 @@ def kor() -> None:
     sju = (nu - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%S")
     trettio = (nu - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%S")
 
-    aktiva = _tolka(_hamta([]))
-    nya7 = _tolka(_hamta([("published-after", sju)]))
-    nya30 = _tolka(_hamta([("published-after", trettio)]))
-
-    rader = [[datum, "Totalt", "Platsbanken", "", aktiva["total"], nya7["total"], nya30["total"]]]
-    for niva in ("Yrkesomrade", "Lan"):
-        for (namn, cid), n in sorted(aktiva[niva].items(), key=lambda x: -x[1]):
-            rader.append([datum, niva, namn, cid, n, nya7[niva].get((namn, cid), 0), nya30[niva].get((namn, cid), 0)])
+    perioder = [[], [("published-after", sju)], [("published-after", trettio)]]
+    totalt = [_antal(p) for p in perioder]
+    if None in totalt:
+        raise RuntimeError("Kunde inte hämta totalen för Platsbanken, inget sparat.")
+    rader = [[datum, "Totalt", "Platsbanken", "", *totalt]]
+    saknas = []
+    for niva, param, katalog in (("Yrkesomrade", "occupation-field", YRKESOMRADEN), ("Lan", "region", LAN)):
+        tmp = []
+        for cid, namn in katalog.items():
+            varden = [_antal([(param, cid)] + p) for p in perioder]
+            if None in varden:
+                saknas.append(namn)  # hellre ingen rad än en felaktig nolla
+                continue
+            tmp.append([datum, niva, namn, cid, *varden])
+        rader += sorted(tmp, key=lambda r: -r[4])
 
     ny_fil = not os.path.exists(FIL)
     with open(FIL, "a", newline="", encoding="utf-8-sig") as f:
@@ -140,11 +142,11 @@ def kor() -> None:
             w.writerow(KOLUMNER)
         w.writerows(rader)
 
-    print(f"  Totalt aktiva annonser: {aktiva['total']:,}".replace(",", " "))
-    print(f"  Nya senaste 7 dagarna:  {nya7['total']:,}".replace(",", " "))
-    print(f"  Yrkesområden: {len(aktiva['Yrkesomrade'])} · Län: {len(aktiva['Lan'])}")
-    if not aktiva["Yrkesomrade"] or not aktiva["Lan"]:
-        print("  OBS: uppdelningen saknas i svaret – bara totalen sparad. Visa detta för Claude.")
+    print(f"  Totalt aktiva annonser: {totalt[0]:,}".replace(",", " "))
+    print(f"  Nya senaste 7 dagarna:  {totalt[1]:,}".replace(",", " "))
+    print(f"  Rader: {len(rader)} (1 total + {len(YRKESOMRADEN)} yrkesområden + {len(LAN)} län)")
+    if saknas:
+        print(f"  OBS: hoppade över {len(saknas)} kategorier efter upprepade fel: {', '.join(saknas)}")
     print(f"  Sparat: {FIL}")
 
 
