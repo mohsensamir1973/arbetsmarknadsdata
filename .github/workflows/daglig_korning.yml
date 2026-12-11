@@ -2,7 +2,10 @@
 # Samma steg och regler som daglig_korning.bat:
 #   steg 1-4 stoppar kedjan om de misslyckas, steg 5-6 gör det inte.
 #
-# TESTLÄGE: MALGREN = actions-test. Körningen utgår från main som den såg ut
+# SKARPT LÄGE sedan 11 dec 2026: MALGREN = main. GitHub levererar sajtens data,
+# datorns Schemaläggare är avstängd. (Testläge: sätt MALGREN = actions-test.)
+#
+# I testläge utgår körningen från main som den såg ut
 # vid midnatt (före datorns push), så att GitHub alltid gör ett fullt varv
 # som kan jämföras med datorns. Resultatet tvingas upp till grenen
 # actions-test, så att main och sajten inte påverkas.
@@ -35,7 +38,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  MALGREN: actions-test
+  MALGREN: main
   PYTHONIOENCODING: utf-8
   TZ: Europe/Stockholm
 
