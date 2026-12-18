@@ -29,6 +29,10 @@ on:
         description: "Kör bara kontrollmätningen (bemanning_kontroll.py)"
         type: boolean
         default: false
+      hoppa_nollkontroll:
+        description: "Hoppa över nollkontrollen (bara om en 0 är riktig)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -74,6 +78,17 @@ jobs:
             git checkout -q "$BAS"
             echo "Testläge: utgår från $(git log -1 --format='%h %cd %s' --date=iso)"
           fi
+          # Spärr: GitHubs schema är bara reserv och får bara köra 05:00-12:00
+          # svensk tid (TZ ovan). En försenad reserv som startar nattetid (före
+          # 05:00, t.ex. 01:17 den 13 dec) eller på eftermiddagen mäter fel
+          # tidpunkt och hoppas över. Manuell start och cron-job.org påverkas inte.
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            TIM=$((10#$(date +%H)))
+            if [ "$TIM" -lt 5 ] || [ "$TIM" -ge 12 ]; then
+              echo "Reserven startade $(date +%H:%M) svensk tid, utanför 05:00-12:00. Hoppar över."
+              HOPPA=true
+            fi
+          fi
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             HOPPA=false
           fi
@@ -100,6 +115,10 @@ jobs:
       - name: "Steg 3/6: dedup.py"
         if: ${{ steps.koll.outputs.hoppa != 'true' && !inputs.bara_kontroll }}
         run: python dedup.py
+
+      - name: "Kontroll: nollkontroll.py (stoppar före push om 0 där det var över 20 igår)"
+        if: ${{ steps.koll.outputs.hoppa != 'true' && !inputs.bara_kontroll && !inputs.hoppa_nollkontroll }}
+        run: python nollkontroll.py
 
       - name: "Steg 4/6: signalmotor.py"
         if: ${{ steps.koll.outputs.hoppa != 'true' && !inputs.bara_kontroll }}
