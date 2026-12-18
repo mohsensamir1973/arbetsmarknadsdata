@@ -30,4 +30,9 @@ dedup("bemanningsindex_regioner_trend.csv", [0, 1, 2])
 # arbetsmarknadsindex_regioner_trend.csv: Datum;Roll;Grupp;Region;... (Region är kolumn 3, inte 2)
 dedup("arbetsmarknadsindex_regioner_trend.csv", [0, 1, 3])
 
+# Enheter och kommuner (bemanning): dessa städades inte förut, så en dubbel körning
+# gav dubbla rader (13, 15 och 16 dec 2026). Nyckel: Datum + Bolag + Org-nr/Kommun.
+dedup("bemanningsindex_enheter_trend.csv", [0, 1, 2])
+dedup("bemanningsindex_kommuner_trend.csv", [0, 1, 2])
+
 print("Klart – dubbletter borttagna, senaste data behållen.")
