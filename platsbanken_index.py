@@ -83,6 +83,42 @@ LAN = {
 }
 FORSOK = 4
 
+# Spärr mot felaktiga men giltiga svar: AF har ibland svarat med en bråkdel av
+# det riktiga antalet (t.ex. 351 i stället för cirka 7 000). Normalt ändras en
+# kategori med minst 200 annonser högst cirka 25 % på ett dygn.
+MINSTA_BAS = 200        # mindre kategorier svänger för mycket för en gräns
+LAGSTA_KVOT = 0.7       # under 70 % av senast sparade värdet räknas som fel
+GILTIG_DAGAR = 3        # efter 3 dagar godtas en ny nivå, så att inget fastnar
+
+
+def _tidigare(datum: str) -> dict:
+    """Senast sparade antal aktiva per (Niva, Namn), högst GILTIG_DAGAR gammalt."""
+    if not os.path.exists(FIL):
+        return {}
+    grans = (datetime.strptime(datum, "%Y-%m-%d") - timedelta(days=GILTIG_DAGAR)).strftime("%Y-%m-%d")
+    senast = {}
+    with open(FIL, encoding="utf-8-sig", newline="") as f:
+        for r in csv.DictReader(f, delimiter=";"):
+            if grans <= r["Datum"] < datum and r["Aktiva"].isdigit():
+                senast[(r["Niva"], r["Namn"])] = int(r["Aktiva"])  # filen är i datumordning
+    return senast
+
+
+def _orimligt(ny: int, tidigare) -> bool:
+    return tidigare is not None and tidigare >= MINSTA_BAS and ny < LAGSTA_KVOT * tidigare
+
+
+def _kontrollerat(extra: list, tidigare):
+    """Som _antal, men frågar en gång till vid orimligt lågt svar. None om det står sig."""
+    n = _antal(extra)
+    if n is not None and _orimligt(n, tidigare):
+        time.sleep(30)
+        n = _antal(extra)
+        if n is not None and _orimligt(n, tidigare):
+            print(f"  OBS: orimligt lågt svar ({extra}): {n}, senast sparat {tidigare}. Sparas inte.")
+            return None
+    return n
+
 
 def _antal(extra: list):
     """Totalantal för ett filter. Försöker igen vid fel; None om alla försök misslyckas."""
@@ -120,7 +156,9 @@ def kor() -> None:
     trettio = (nu - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%S")
 
     perioder = [[], [("published-after", sju)], [("published-after", trettio)]]
-    totalt = [_antal(p) for p in perioder]
+    forra = _tidigare(datum)
+    totalt = [_kontrollerat(perioder[0], forra.get(("Totalt", "Platsbanken")))]
+    totalt += [_antal(p) for p in perioder[1:]]
     if None in totalt:
         raise RuntimeError("Kunde inte hämta totalen för Platsbanken, inget sparat.")
     rader = [[datum, "Totalt", "Platsbanken", "", *totalt]]
@@ -128,7 +166,8 @@ def kor() -> None:
     for niva, param, katalog in (("Yrkesomrade", "occupation-field", YRKESOMRADEN), ("Lan", "region", LAN)):
         tmp = []
         for cid, namn in katalog.items():
-            varden = [_antal([(param, cid)] + p) for p in perioder]
+            varden = [_kontrollerat([(param, cid)], forra.get((niva, namn)))]
+            varden += [_antal([(param, cid)] + p) for p in perioder[1:]]
             if None in varden:
                 saknas.append(namn)  # hellre ingen rad än en felaktig nolla
                 continue
