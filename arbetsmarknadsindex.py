@@ -1083,13 +1083,32 @@ def klassificera_duration(label: str) -> str:
         return "lång"
     return "kort"
 
-def api_request(url: str) -> dict:
+def _anropa(url: str) -> dict:
     req = urllib.request.Request(url)
     req.add_header("Accept", "application/json")
     if API_NYCKEL:
         req.add_header("api-key", API_NYCKEL)
     with urllib.request.urlopen(req, timeout=TIMEOUT, context=SSL_CONTEXT) as r:
         return json.loads(r.read())
+
+# Väntetider (sekunder) mellan försöken när AF inte svarar eller svarar tomt.
+OMFORSOK = (5, 20, 60, 180)
+
+def api_request(url: str) -> dict:
+    """Försöker igen vid fel. Ger upp med ett fel, aldrig med en tyst nolla."""
+    for vanta in OMFORSOK + (None,):
+        try:
+            return _anropa(url)
+        except urllib.error.HTTPError as e:
+            if e.code == 400 or vanta is None:   # 400 = för hög offset, hjälps inte av nytt försök
+                raise
+            fel = e
+        except Exception as e:
+            if vanta is None:
+                raise
+            fel = e
+        print(f"  AF svarade inte ({fel}), nytt försök om {vanta} s")
+        time.sleep(vanta)
 
 def bygg_url(ids: list, extra_params: dict = None) -> str:
     params = []
@@ -1124,11 +1143,20 @@ def hamta_alla(ids: list, extra_params: dict = None) -> dict:
 
         try:
             data = api_request(bygg_url(ids, ep))
-        except Exception:
-            break
+        except urllib.error.HTTPError as e:
+            if e.code == 400 and offset > 0:
+                break
+            raise
 
         if offset == 0:
             total = data.get("total", {}).get("value", 0)
+            for vanta in OMFORSOK:
+                if total or extra_params:
+                    break
+                print(f"  AF svarade 0 annonser, nytt försök om {vanta} s")
+                time.sleep(vanta)
+                data = api_request(bygg_url(ids, ep))
+                total = data.get("total", {}).get("value", 0)
 
         hits = data.get("hits", [])
         if not hits:
